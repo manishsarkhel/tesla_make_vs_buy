@@ -2,202 +2,271 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+import time
 
 # --- PAGE CONFIGURATION ---
-st.set_page_config(page_title="Tesla Make vs. Buy Simulator", layout="wide")
+st.set_page_config(page_title="Tesla Supply Chain Commander", layout="wide")
 
-# --- TITLE & CONTEXT ---
-st.title("🏭 Make vs. Buy Simulator: The Giga Texas Decision")
+# --- GAME CONSTANTS ---
+TARGET_PROFIT = 150_000_000  # $150M target over 3 years
+MAX_RISK_TOLERANCE = 80      # Risk score above this triggers disasters
+
+# Costs
+BUY_PRICE_BASE = 850         # Supplier Base Price
+MAKE_VAR_COST = 600          # In-House Variable Cost
+MAKE_FIXED_COST = 30_000_000 # Annual Fixed Cost for Factory
+CAPACITY_STEP = 50_000       # How much capacity 1 factory unit adds
+EXPANSION_COST = 10_000_000  # Cost to add capacity mid-game
+MISSED_SALE_PENALTY = 2000   # Cost per unit of unfulfilled demand (Reputation + Profit loss)
+INVENTORY_COST = 50          # Cost to hold excess seats per unit
+
+# --- INITIALIZE STATE ---
+if 'year' not in st.session_state:
+    st.session_state.year = 1
+    st.session_state.cash = 0
+    st.session_state.risk_score = 20 # Starts low
+    st.session_state.history = []
+    st.session_state.game_over = False
+    st.session_state.factory_capacity = 0 # Starts with 0 in-house capacity
+    st.session_state.supplier_relationship = "Neutral"
+
+# --- HELPER FUNCTIONS ---
+def reset_game():
+    st.session_state.year = 1
+    st.session_state.cash = 0
+    st.session_state.risk_score = 20
+    st.session_state.history = []
+    st.session_state.game_over = False
+    st.session_state.factory_capacity = 0
+    st.session_state.supplier_relationship = "Neutral"
+
+def calculate_risk(sourcing_mix, supplier_rel):
+    # Risk calculation based on dependency
+    # sourcing_mix = % of volume outsourced (0.0 to 1.0)
+    
+    base_risk = 20
+    outsource_risk = sourcing_mix * 50  # High outsourcing = High supply chain risk
+    make_risk = (1 - sourcing_mix) * 30 # High internal make = High operational/strike risk
+    
+    # Relationship modifier
+    rel_mod = 0
+    if supplier_rel == "Strained": rel_mod = 20
+    if supplier_rel == "Strategic Partner": rel_mod = -10
+    
+    total_risk = base_risk + outsource_risk + make_risk + rel_mod
+    return min(100, max(0, total_risk))
+
+# --- SIDEBAR: HUD ---
+st.sidebar.title("🏭 Command Center")
+st.sidebar.markdown(f"**Year:** {st.session_state.year} / 3")
+
+# Metric Styling
+risk_color = "red" if st.session_state.risk_score > 70 else "green"
+st.sidebar.metric("Cumulative Net Profit", f"${st.session_state.cash/1e6:,.1f} M")
+st.sidebar.metric("Current Risk Score (0-100)", f"{st.session_state.risk_score}", delta_color="inverse")
+
+st.sidebar.markdown("---")
+st.sidebar.write("**Current Assets:**")
+st.sidebar.write(f"🏭 In-House Capacity: **{st.session_state.factory_capacity:,.0f} units/yr**")
+st.sidebar.write(f"🤝 Supplier Status: **{st.session_state.supplier_relationship}**")
+
+if st.sidebar.button("🔄 Reset Simulation"):
+    reset_game()
+    st.rerun()
+
+# --- MAIN GAME LOOP ---
+st.title("⚡ Tesla Supply Chain Simulation: The Hard Mode")
 st.markdown("""
-**Scenario:** You are the Operations Director at Tesla. You must decide whether to **Make** seat assemblies in-house 
-or **Buy** them from a supplier (Magna). 
-Use the **Analysis Tab** to understand the data, then test your skills in the **Simulation Challenge**.
+**Mission:** maximize Net Profit while keeping Risk below 80.
+**The Catch:** Demand is uncertain. Suppliers are volatile. Fixed costs kill you if volume drops.
 """)
 
-# --- SIDEBAR: INPUT PARAMETERS ---
-st.sidebar.header("⚙️ Supply Chain Parameters")
-
-st.sidebar.subheader("Option A: BUY (Outsource)")
-buy_price = st.sidebar.number_input("Unit Purchase Price ($)", value=850, step=10)
-logistics_risk = st.sidebar.slider("Logistics Risk Premium (%)", 0, 20, 10, help="Hidden cost of border delays/inventory")
-
-st.sidebar.subheader("Option B: MAKE (In-House)")
-fixed_cost = st.sidebar.number_input("Annual Fixed Cost ($ Millions)", value=30.0, step=1.0) * 1_000_000
-variable_cost = st.sidebar.number_input("Variable Cost per Unit ($)", value=600, step=10)
-
-st.sidebar.subheader("Production Forecast")
-year_1_vol = st.sidebar.number_input("Year 1 Volume", value=80000, step=5000)
-year_2_vol = st.sidebar.number_input("Year 2 Volume", value=150000, step=5000)
-year_3_vol = st.sidebar.number_input("Year 3 Volume", value=250000, step=5000)
-
-# --- CALCULATIONS ---
-# Risk Adjusted Buy Price
-adjusted_buy_price = buy_price * (1 + logistics_risk/100)
-
-# Break-Even Point
-# Formula: Fixed Cost / (Adjusted Buy Price - Variable Cost)
-denom = adjusted_buy_price - variable_cost
-if denom <= 0:
-    break_even_qty = float('inf') # Impossible to break even if VC > Buy Price
-else:
-    break_even_qty = fixed_cost / denom
-
-# --- TABS SETUP ---
-tab1, tab2 = st.tabs(["📊 Analysis Dashboard", "🎮 Simulation Challenge"])
-
-# ==========================================
-# TAB 1: ANALYSIS DASHBOARD (The Teaching Tool)
-# ==========================================
-with tab1:
+if st.session_state.game_over:
+    # Final Score Calculation
+    profit_score = min(100, (st.session_state.cash / TARGET_PROFIT) * 100)
+    avg_risk = np.mean([x['risk'] for x in st.session_state.history])
+    risk_bonus = max(0, 80 - avg_risk) # Bonus for keeping risk low
+    
+    final_score = (profit_score * 0.7) + (risk_bonus * 0.3)
+    
+    st.markdown("---")
+    st.subheader("🏁 Game Over: Report Card")
+    
     col1, col2, col3 = st.columns(3)
+    col1.metric("Final Profitability", f"{profit_score:.1f}/100")
+    col2.metric("Risk Management", f"{risk_bonus:.1f}/30")
+    col3.metric("🏆 TOTAL SCORE", f"{final_score:.0f}/100")
+    
+    if final_score > 85:
+        st.success("🌟 Supply Chain Legend! You balanced growth and security perfectly.")
+    elif final_score > 50:
+        st.warning("⚠️ Average Performance. You survived, but left money (or safety) on the table.")
+    else:
+        st.error("❌ Failed. You either went broke or let risk spiral out of control.")
+        
+    # Charts
+    hist_df = pd.DataFrame(st.session_state.history)
+    st.line_chart(hist_df.set_index("year")[["profit_cumulative"]])
+    
+else:
+    # --- TURN LOGIC ---
+    
+    # 1. Forecast Generation
+    base_forecast = [0, 80000, 150000, 250000] # 0 index padding
+    forecast_vol = base_forecast[st.session_state.year]
+    
+    # Display Context
+    st.info(f"📅 **Year {st.session_state.year} Planning Phase**")
+    
+    col1, col2 = st.columns([1, 2])
     
     with col1:
-        st.metric("Risk-Adjusted Buy Price", f"${adjusted_buy_price:,.2f}", 
-                  delta=f"{logistics_risk}% Risk Adder", delta_color="inverse")
+        st.subheader("📊 Market Forecast")
+        st.metric("Projected Demand", f"{forecast_vol:,} units", help="Actual demand may vary by ±20%")
+        st.write("---")
+        st.write("**Cost Structure:**")
+        st.write(f"- Buy Price: ${BUY_PRICE_BASE}/unit")
+        st.write(f"- Make Var Cost: ${MAKE_VAR_COST}/unit")
+        st.write(f"- Make Fixed Cost: ${MAKE_FIXED_COST/1e6}M/yr")
+    
     with col2:
-        st.metric("Contribution Margin (Make)", f"${denom:,.2f}", 
-                  help="Savings per unit (Variable) before Fixed Costs")
-    with col3:
-        st.metric("⚠️ Break-Even Volume", f"{break_even_qty:,.0f} units", 
-                  help="Volume needed to justify Making")
-
-    st.markdown("---")
-
-    # --- BREAK-EVEN CHART ---
-    st.subheader("Cost Structure Visualization")
-    
-    # Generate data range
-    max_vol = int(year_3_vol * 1.2)
-    volumes = np.linspace(0, max_vol, 100)
-    
-    cost_buy = volumes * adjusted_buy_price
-    cost_make = fixed_cost + (volumes * variable_cost)
-    
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=volumes, y=cost_buy, mode='lines', name='Buy Option (Variable only)', line=dict(color='red')))
-    fig.add_trace(go.Scatter(x=volumes, y=cost_make, mode='lines', name='Make Option (Fixed + Variable)', line=dict(color='blue')))
-    
-    # Add Break-Even Marker
-    if break_even_qty < max_vol:
-        fig.add_trace(go.Scatter(
-            x=[break_even_qty], 
-            y=[fixed_cost + (break_even_qty * variable_cost)],
-            mode='markers+text',
-            name='Break-Even Point',
-            text=[f'BE: {break_even_qty:,.0f}'],
-            textposition="top left",
-            marker=dict(size=12, color='green')
-        ))
-
-    fig.update_layout(
-        title="Total Cost Comparison: Make vs. Buy",
-        xaxis_title="Production Volume (Units)",
-        yaxis_title="Total Annual Cost ($)",
-        template="plotly_white",
-        height=500
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-    # --- 3-YEAR PROJECTION TABLE ---
-    st.subheader("3-Year Strategic Projection")
-    
-    # Calculate costs for forecasted years
-    years = ['Year 1', 'Year 2', 'Year 3']
-    vols = [year_1_vol, year_2_vol, year_3_vol]
-    
-    results = []
-    for y, v in zip(years, vols):
-        c_buy = v * adjusted_buy_price
-        c_make = fixed_cost + (v * variable_cost)
-        decision = "BUY" if c_buy < c_make else "MAKE"
-        savings = abs(c_buy - c_make)
-        results.append([y, f"{v:,.0f}", f"${c_buy/1e6:,.1f}M", f"${c_make/1e6:,.1f}M", decision, f"${savings/1e6:,.1f}M"])
+        st.subheader("🛠️ Strategic Decisions")
         
-    df_res = pd.DataFrame(results, columns=["Year", "Volume", "Cost to Buy", "Cost to Make", "Optimal Choice", "Potential Savings"])
-    st.table(df_res)
-
-# ==========================================
-# TAB 2: SIMULATION CHALLENGE (The Game)
-# ==========================================
-with tab2:
-    st.subheader("👨‍💼 Manager Challenge: The 3-Year Contract")
-    st.markdown("""
-    **The Decision:** You must commit to a strategy for the next **3 years** combined.
-    External forecasts are never perfect. Actual demand may fluctuate by ±20%, and supply risks may trigger randomly.
-    
-    **Goal:** Minimize Total Cost over the 3-year period.
-    """)
-    
-    col_a, col_b = st.columns(2)
-    
-    with col_a:
-        user_choice = st.radio("Select your 3-Year Strategy:", ["Option A: BUY (Outsource)", "Option B: MAKE (Vertical Integration)"])
-    
-    with col_b:
-        st.write(" ")
-        st.write(" ")
-        run_sim = st.button("🚀 Commit & Run Simulation")
-
-    if run_sim:
-        st.markdown("---")
-        
-        # --- SIMULATION LOGIC ---
-        # 1. Randomize Volumes (Simulation of Uncertainty)
-        np.random.seed() # Ensure true random
-        var_factor = np.random.uniform(0.8, 1.2) # Demand fluctuates between 80% and 120% of forecast
-        
-        sim_vols = [v * var_factor for v in [year_1_vol, year_2_vol, year_3_vol]]
-        total_vol = sum(sim_vols)
-        
-        # 2. Randomize Risk Event (Black Swan)
-        # 20% chance of a major supply chain disruption increasing Buy price by another 15%
-        risk_event = np.random.choice([True, False], p=[0.2, 0.8])
-        
-        sim_buy_price = adjusted_buy_price
-        risk_msg = "✅ Supply Chain Stable."
-        
-        if risk_event:
-            sim_buy_price = adjusted_buy_price * 1.15
-            risk_msg = "⚠️ DISRUPTION EVENT! Supplier factory fire. Buy price spiked +15%."
-
-        # 3. Calculate Totals
-        total_cost_buy = total_vol * sim_buy_price
-        total_cost_make = (fixed_cost * 3) + (total_vol * variable_cost) # Fixed cost x 3 years
-        
-        # 4. Determine User Performance
-        user_cost = 0
-        optimal_cost = min(total_cost_buy, total_cost_make)
-        
-        if "BUY" in user_choice:
-            user_cost = total_cost_buy
-            choice_str = "BUY"
-        else:
-            user_cost = total_cost_make
-            choice_str = "MAKE"
+        with st.form("decision_form"):
+            # Decision 1: Capacity Investment
+            expand_cap = st.radio("🏭 In-House Production Capacity:", 
+                                  ["No Change", "Expand (+50k units) - Costs $10M", "Divest (-50k units)"],
+                                  index=0)
             
-        # 5. Scoring System
-        # Score is based on how close you were to the optimal cost
-        # Max Score = 100. Deduct percentage deviation.
-        deviation = (user_cost - optimal_cost) / optimal_cost
-        score = max(0, 100 - (deviation * 1000)) # Aggressive penalty for wrong choice
-        if score > 99: score = 100
+            # Decision 2: Sourcing Strategy
+            # Calculate implied needed volume
+            needed_vol = forecast_vol
+            
+            sourcing_split = st.slider("⚖️ Allocation: % Sourced from Supplier (Buy)", 0, 100, 50, 
+                                       help="0% = 100% In-House (Make). 100% = All Outsourced.")
+            
+            # Decision 3: Relationship Investment
+            rel_invest = st.checkbox("🤝 Invest in Supplier Partnership ($2M)", 
+                                     help="Reduces risk of Buy price spikes, but costs cash now.")
+            
+            submit = st.form_submit_button("🚀 Execute Year Strategy")
+    
+    if submit:
+        # --- PROCESSING ENGINE ---
         
-        # --- DISPLAY RESULTS ---
-        st.success(f"Simulation Complete. Performance Score: {score:.0f}/100")
-        
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Actual 3-Year Volume", f"{total_vol:,.0f}", delta=f"{(var_factor-1)*100:.1f}% vs Forecast")
-        c2.metric("Your Total Cost", f"${user_cost/1e6:,.1f}M")
-        c3.metric("Optimal Cost", f"${optimal_cost/1e6:,.1f}M")
-        
-        st.info(f"**Market Conditions:** {risk_msg}")
-        
-        if user_cost == optimal_cost:
-            st.balloons()
-            st.markdown(f"### 🏆 Excellent Decision!")
-            st.write(f"You chose **{choice_str}** and it was the cheapest option. Even with market fluctuations, your strategy held up.")
+        # 1. Update Capacity
+        if "Expand" in expand_cap:
+            st.session_state.factory_capacity += 50000
+            capex = EXPANSION_COST
+            cap_msg = "Factory Expanded."
+        elif "Divest" in expand_cap:
+            st.session_state.factory_capacity = max(0, st.session_state.factory_capacity - 50000)
+            capex = 0 # No refund for divesting in this sim
+            cap_msg = "Factory Downsized."
         else:
-            st.error(f"### ❌ Strategic Error")
-            diff = user_cost - optimal_cost
-            st.write(f"You chose **{choice_str}**, but the other option would have saved you **${diff/1e6:,.1f} Million**.")
-            st.write("Tip: Check the Break-Even point in the Analysis tab and consider the high cumulative volume over 3 years.")
+            capex = 0
+            cap_msg = "Capacity Unchanged."
+            
+        if rel_invest:
+            st.session_state.supplier_relationship = "Strategic Partner"
+            rel_cost = 2_000_000
+        else:
+            st.session_state.supplier_relationship = "Neutral"
+            rel_cost = 0
+
+        # 2. Simulate Actual Demand (Uncertainty)
+        variance = np.random.uniform(0.85, 1.25) # -15% to +25%
+        actual_demand = int(forecast_vol * variance)
+        
+        # 3. Calculate Volumes
+        planned_buy_vol = int(actual_demand * (sourcing_split / 100))
+        planned_make_vol = int(actual_demand * ((100 - sourcing_split) / 100))
+        
+        # Check Capacity Constraints (The "Make" Trap)
+        if planned_make_vol > st.session_state.factory_capacity:
+            # You planned to make it, but you don't have the factory!
+            # Forced to Spot Buy the difference at a premium
+            overflow = planned_make_vol - st.session_state.factory_capacity
+            actual_make_vol = st.session_state.factory_capacity
+            emergency_buy_vol = overflow
+            emergency_premium = 1.5 # 50% penalty
+        else:
+            actual_make_vol = planned_make_vol
+            emergency_buy_vol = 0
+            emergency_premium = 1.0
+
+        total_buy_vol = planned_buy_vol + emergency_buy_vol
+
+        # 4. Generate Random Events (The "Risk" Engine)
+        current_risk = calculate_risk(sourcing_split/100, st.session_state.supplier_relationship)
+        event_msg = "Market is stable."
+        price_modifier = 1.0
+        
+        # Roll for disaster based on risk score
+        dice_roll = np.random.randint(0, 100)
+        
+        if dice_roll < (current_risk / 2): # Higher risk = Higher chance of bad event
+            event_type = np.random.choice(["Strike", "Tariff", "QualityFail"])
+            
+            if event_type == "Strike" and sourcing_split > 50:
+                price_modifier = 1.4
+                event_msg = "🔥 EVENT: Supplier Strike! Buy prices spiked 40%."
+            elif event_type == "Tariff" and sourcing_split > 20:
+                price_modifier = 1.2
+                event_msg = "🛑 EVENT: New Import Tariffs. Buy prices up 20%."
+            elif event_type == "QualityFail" and st.session_state.factory_capacity > 0:
+                event_msg = "⚠️ EVENT: Internal Quality Issues. Factory yield dropped."
+                # Internal costs spike
+                MAKE_VAR_COST += 100 
+
+        # 5. Financial Calculation
+        revenue = actual_demand * 1500 # Assumed allocated revenue per seat unit
+        
+        # Costs
+        cost_make_fixed = MAKE_FIXED_COST if st.session_state.factory_capacity > 0 else 0
+        cost_make_var = actual_make_vol * MAKE_VAR_COST
+        
+        avg_buy_price = BUY_PRICE_BASE * price_modifier
+        if st.session_state.supplier_relationship == "Strategic Partner":
+            avg_buy_price *= 0.95 # 5% discount for partners
+            
+        cost_buy_normal = planned_buy_vol * avg_buy_price
+        cost_buy_emerg = emergency_buy_vol * (BUY_PRICE_BASE * 1.5) # Penalty rate
+        
+        total_costs = cost_make_fixed + cost_make_var + cost_buy_normal + cost_buy_emerg + capex + rel_cost
+        
+        net_profit = revenue - total_costs
+        st.session_state.cash += net_profit
+        st.session_state.risk_score = current_risk
+        
+        # 6. Log History
+        st.session_state.history.append({
+            "year": st.session_state.year,
+            "demand": actual_demand,
+            "profit_annual": net_profit,
+            "profit_cumulative": st.session_state.cash,
+            "risk": current_risk,
+            "event": event_msg
+        })
+        
+        # 7. Advance Turn
+        st.session_state.year += 1
+        if st.session_state.year > 3:
+            st.session_state.game_over = True
+            
+        st.rerun()
+
+    # --- SHOW PREVIOUS YEAR RESULTS ---
+    if st.session_state.history:
+        last_turn = st.session_state.history[-1]
+        st.markdown("---")
+        st.subheader(f"📉 Year {last_turn['year']} Results")
+        
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Actual Demand", f"{last_turn['demand']:,}", delta=f"{last_turn['demand'] - forecast_vol} vs Forecast")
+        c2.metric("Annual Net Profit", f"${last_turn['profit_annual']/1e6:,.1f}M")
+        c3.metric("Risk Level", f"{last_turn['risk']}", delta_color="inverse")
+        c4.error(last_turn['event'])
+        
+        if last_turn['profit_annual'] < 0:
+            st.warning("💸 You lost money this year! Watch your Fixed Costs.")
