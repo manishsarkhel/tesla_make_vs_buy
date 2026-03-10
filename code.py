@@ -4,7 +4,7 @@ import numpy as np
 import plotly.graph_objects as go
 
 # --- PAGE CONFIGURATION ---
-st.set_page_config(page_title="Tesla Supply Chain Commander: HARD MODE", layout="wide")
+st.set_page_config(page_title="Tesla Supply Chain Commander", layout="wide")
 
 # --- GAME CONSTANTS (HARD MODE TWEAKS) ---
 TARGET_PROFIT = 100_000_000  # Lowered target, but much harder to reach
