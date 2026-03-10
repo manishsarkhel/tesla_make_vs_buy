@@ -71,7 +71,7 @@ if st.sidebar.button("🔄 Reset Simulation"):
     st.rerun()
 
 # --- MAIN GAME LOOP ---
-st.title("⚡ Tesla Supply Chain: HARD MODE")
+st.title("⚡ Tesla Supply Chain")
 st.markdown("""
 **Mission:** Reach $100M in Cash while surviving 12 periods.
 **The Catch:** You must commit to production *before* you know actual demand. Over-produce and inventory costs bleed you dry. Under-produce and missed-sale penalties ruin you. Spot-buys are incredibly expensive.
