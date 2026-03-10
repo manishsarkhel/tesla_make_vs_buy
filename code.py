@@ -8,37 +8,38 @@ import time
 st.set_page_config(page_title="Tesla Supply Chain Commander", layout="wide")
 
 # --- GAME CONSTANTS ---
-TARGET_PROFIT = 150_000_000  # $150M target over 3 years
+TARGET_PROFIT = 150_000_000  # $150M target over 12 periods
 MAX_RISK_TOLERANCE = 80      # Risk score above this triggers disasters
 
-# Costs
+# Costs (Scaled for 12 periods)
 BUY_PRICE_BASE = 850         # Supplier Base Price
-MAKE_VAR_COST = 600          # In-House Variable Cost
-MAKE_FIXED_COST = 30_000_000 # Annual Fixed Cost for Factory
-CAPACITY_STEP = 50_000       # How much capacity 1 factory unit adds
-EXPANSION_COST = 10_000_000  # Cost to add capacity mid-game
-MISSED_SALE_PENALTY = 2000   # Cost per unit of unfulfilled demand (Reputation + Profit loss)
+MAKE_FIXED_COST = 2_500_000  # Period Fixed Cost for Factory (Scaled down from 30M)
+CAPACITY_STEP = 10_000       # How much capacity 1 factory unit adds per period
+EXPANSION_COST = 2_000_000   # Cost to add capacity mid-game
+MISSED_SALE_PENALTY = 2000   # Cost per unit of unfulfilled demand
 INVENTORY_COST = 50          # Cost to hold excess seats per unit
 
 # --- INITIALIZE STATE ---
-if 'year' not in st.session_state:
-    st.session_state.year = 1
+if 'period' not in st.session_state:
+    st.session_state.period = 1
     st.session_state.cash = 0
     st.session_state.risk_score = 20 # Starts low
     st.session_state.history = []
     st.session_state.game_over = False
     st.session_state.factory_capacity = 0 # Starts with 0 in-house capacity
     st.session_state.supplier_relationship = "Neutral"
+    st.session_state.make_var_cost = 600  # Moved to session_state so penalties persist
 
 # --- HELPER FUNCTIONS ---
 def reset_game():
-    st.session_state.year = 1
+    st.session_state.period = 1
     st.session_state.cash = 0
     st.session_state.risk_score = 20
     st.session_state.history = []
     st.session_state.game_over = False
     st.session_state.factory_capacity = 0
     st.session_state.supplier_relationship = "Neutral"
+    st.session_state.make_var_cost = 600
 
 def calculate_risk(sourcing_mix, supplier_rel):
     # Risk calculation based on dependency
@@ -58,7 +59,7 @@ def calculate_risk(sourcing_mix, supplier_rel):
 
 # --- SIDEBAR: HUD ---
 st.sidebar.title("🏭 Command Center")
-st.sidebar.markdown(f"**Year:** {st.session_state.year} / 3")
+st.sidebar.markdown(f"**Period:** {st.session_state.period} / 12")
 
 # Metric Styling
 risk_color = "red" if st.session_state.risk_score > 70 else "green"
@@ -67,7 +68,7 @@ st.sidebar.metric("Current Risk Score (0-100)", f"{st.session_state.risk_score}"
 
 st.sidebar.markdown("---")
 st.sidebar.write("**Current Assets:**")
-st.sidebar.write(f"🏭 In-House Capacity: **{st.session_state.factory_capacity:,.0f} units/yr**")
+st.sidebar.write(f"🏭 In-House Capacity: **{st.session_state.factory_capacity:,.0f} units/period**")
 st.sidebar.write(f"🤝 Supplier Status: **{st.session_state.supplier_relationship}**")
 
 if st.sidebar.button("🔄 Reset Simulation"):
@@ -77,13 +78,13 @@ if st.sidebar.button("🔄 Reset Simulation"):
 # --- MAIN GAME LOOP ---
 st.title("⚡ Tesla Supply Chain Simulation: The Hard Mode")
 st.markdown("""
-**Mission:** maximize Net Profit while keeping Risk below 80.
+**Mission:** Maximize Net Profit while keeping Risk below 80 over 12 periods.
 **The Catch:** Demand is uncertain. Suppliers are volatile. Fixed costs kill you if volume drops.
 """)
 
 if st.session_state.game_over:
     # Final Score Calculation
-    profit_score = min(100, (st.session_state.cash / TARGET_PROFIT) * 100)
+    profit_score = min(100, max(0, (st.session_state.cash / TARGET_PROFIT) * 100))
     avg_risk = np.mean([x['risk'] for x in st.session_state.history])
     risk_bonus = max(0, 80 - avg_risk) # Bonus for keeping risk low
     
@@ -106,17 +107,17 @@ if st.session_state.game_over:
         
     # Charts
     hist_df = pd.DataFrame(st.session_state.history)
-    st.line_chart(hist_df.set_index("year")[["profit_cumulative"]])
+    st.line_chart(hist_df.set_index("period")[["profit_cumulative"]])
     
 else:
     # --- TURN LOGIC ---
     
-    # 1. Forecast Generation
-    base_forecast = [0, 80000, 150000, 250000] # 0 index padding
-    forecast_vol = base_forecast[st.session_state.year]
+    # 1. Forecast Generation (12 periods of demand curve)
+    base_forecast = [0, 20000, 25000, 30000, 35000, 40000, 45000, 50000, 55000, 60000, 65000, 70000, 75000] 
+    forecast_vol = base_forecast[st.session_state.period]
     
     # Display Context
-    st.info(f"📅 **Year {st.session_state.year} Planning Phase**")
+    st.info(f"📅 **Period {st.session_state.period} Planning Phase**")
     
     col1, col2 = st.columns([1, 2])
     
@@ -126,8 +127,8 @@ else:
         st.write("---")
         st.write("**Cost Structure:**")
         st.write(f"- Buy Price: ${BUY_PRICE_BASE}/unit")
-        st.write(f"- Make Var Cost: ${MAKE_VAR_COST}/unit")
-        st.write(f"- Make Fixed Cost: ${MAKE_FIXED_COST/1e6}M/yr")
+        st.write(f"- Make Var Cost: ${st.session_state.make_var_cost}/unit")
+        st.write(f"- Make Fixed Cost: ${MAKE_FIXED_COST/1e6}M/period")
     
     with col2:
         st.subheader("🛠️ Strategic Decisions")
@@ -135,13 +136,10 @@ else:
         with st.form("decision_form"):
             # Decision 1: Capacity Investment
             expand_cap = st.radio("🏭 In-House Production Capacity:", 
-                                  ["No Change", "Expand (+50k units) - Costs $10M", "Divest (-50k units)"],
+                                  ["No Change", f"Expand (+{CAPACITY_STEP} units) - Costs ${EXPANSION_COST/1e6}M", f"Divest (-{CAPACITY_STEP} units)"],
                                   index=0)
             
             # Decision 2: Sourcing Strategy
-            # Calculate implied needed volume
-            needed_vol = forecast_vol
-            
             sourcing_split = st.slider("⚖️ Allocation: % Sourced from Supplier (Buy)", 0, 100, 50, 
                                        help="0% = 100% In-House (Make). 100% = All Outsourced.")
             
@@ -149,18 +147,18 @@ else:
             rel_invest = st.checkbox("🤝 Invest in Supplier Partnership ($2M)", 
                                      help="Reduces risk of Buy price spikes, but costs cash now.")
             
-            submit = st.form_submit_button("🚀 Execute Year Strategy")
+            submit = st.form_submit_button("🚀 Execute Period Strategy")
     
     if submit:
         # --- PROCESSING ENGINE ---
         
         # 1. Update Capacity
         if "Expand" in expand_cap:
-            st.session_state.factory_capacity += 50000
+            st.session_state.factory_capacity += CAPACITY_STEP
             capex = EXPANSION_COST
             cap_msg = "Factory Expanded."
         elif "Divest" in expand_cap:
-            st.session_state.factory_capacity = max(0, st.session_state.factory_capacity - 50000)
+            st.session_state.factory_capacity = max(0, st.session_state.factory_capacity - CAPACITY_STEP)
             capex = 0 # No refund for divesting in this sim
             cap_msg = "Factory Downsized."
         else:
@@ -216,15 +214,15 @@ else:
                 event_msg = "🛑 EVENT: New Import Tariffs. Buy prices up 20%."
             elif event_type == "QualityFail" and st.session_state.factory_capacity > 0:
                 event_msg = "⚠️ EVENT: Internal Quality Issues. Factory yield dropped."
-                # Internal costs spike
-                MAKE_VAR_COST += 100 
+                # Internal costs spike and persist
+                st.session_state.make_var_cost += 100 
 
         # 5. Financial Calculation
         revenue = actual_demand * 1500 # Assumed allocated revenue per seat unit
         
         # Costs
         cost_make_fixed = MAKE_FIXED_COST if st.session_state.factory_capacity > 0 else 0
-        cost_make_var = actual_make_vol * MAKE_VAR_COST
+        cost_make_var = actual_make_vol * st.session_state.make_var_cost
         
         avg_buy_price = BUY_PRICE_BASE * price_modifier
         if st.session_state.supplier_relationship == "Strategic Partner":
@@ -241,32 +239,32 @@ else:
         
         # 6. Log History
         st.session_state.history.append({
-            "year": st.session_state.year,
+            "period": st.session_state.period,
             "demand": actual_demand,
-            "profit_annual": net_profit,
+            "profit_period": net_profit,
             "profit_cumulative": st.session_state.cash,
             "risk": current_risk,
             "event": event_msg
         })
         
         # 7. Advance Turn
-        st.session_state.year += 1
-        if st.session_state.year > 3:
+        st.session_state.period += 1
+        if st.session_state.period > 12:
             st.session_state.game_over = True
             
         st.rerun()
 
-    # --- SHOW PREVIOUS YEAR RESULTS ---
+    # --- SHOW PREVIOUS PERIOD RESULTS ---
     if st.session_state.history:
         last_turn = st.session_state.history[-1]
         st.markdown("---")
-        st.subheader(f"📉 Year {last_turn['year']} Results")
+        st.subheader(f"📉 Period {last_turn['period']} Results")
         
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Actual Demand", f"{last_turn['demand']:,}", delta=f"{last_turn['demand'] - forecast_vol} vs Forecast")
-        c2.metric("Annual Net Profit", f"${last_turn['profit_annual']/1e6:,.1f}M")
+        c1.metric("Actual Demand", f"{last_turn['demand']:,}", delta=f"{last_turn['demand'] - base_forecast[last_turn['period']]} vs Forecast")
+        c2.metric("Period Net Profit", f"${last_turn['profit_period']/1e6:,.1f}M")
         c3.metric("Risk Level", f"{last_turn['risk']}", delta_color="inverse")
         c4.error(last_turn['event'])
         
-        if last_turn['profit_annual'] < 0:
-            st.warning("💸 You lost money this year! Watch your Fixed Costs.")
+        if last_turn['profit_period'] < 0:
+            st.warning("💸 You lost money this period! Watch your Fixed Costs.")
